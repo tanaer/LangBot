@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"html"
 	"log"
 	"net/http"
 	"os"
@@ -38,6 +39,9 @@ func saveEventConfig(cfg EventConfig) error {
 }
 
 func (b *Bridge) handleEventsAPI(w http.ResponseWriter, r *http.Request) {
+	if eventsRedirect(w, r) {
+		return
+	}
 	if !b.eventsUIAuth(w, r) {
 		return
 	}
@@ -82,11 +86,18 @@ func (b *Bridge) handleEventsAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Bridge) handleEventsPage(w http.ResponseWriter, r *http.Request) {
+	if eventsRedirect(w, r) {
+		return
+	}
 	if !b.eventsUIAuth(w, r) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(eventsPageHTML))
+	u := os.Getenv("MEMORY_PAGE_URL")
+	if !strings.HasPrefix(u, "https://") {
+		u = "/admin/events/memory"
+	}
+	w.Write([]byte(strings.ReplaceAll(eventsPageHTML, "{{MEMORY_URL}}", html.EscapeString(u))))
 }
 
 const eventsPageHTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
@@ -111,7 +122,7 @@ button{border:0;border-radius:10px;padding:10px 18px;font-size:15px;cursor:point
 .p{background:#07c160;color:#fff}.s{background:#eee}
 #msg{margin-top:12px;font-size:14px;min-height:20px}
 </style></head><body><div class="card">
-<h1>机器人事件开关</h1><div class="sub">保存后立即生效，无需重启</div>
+<h1>机器人事件开关</h1><div class="sub">保存后立即生效，无需重启 · <a href="{{MEMORY_URL}}">聊天知识库 →</a></div>
 <div class="row"><div><b>私聊拍一拍</b><small>有人在私聊里拍机器人时，机器人会回应</small></div>
 <label class="sw"><input type="checkbox" id="pat"><span></span></label></div>
 <div class="row"><div><b>群聊撤回搭话</b><small>群里有人撤回时，机器人根据上下文决定要不要接话</small></div>

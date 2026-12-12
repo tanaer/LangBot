@@ -287,15 +287,15 @@ func (b *Bridge) handleTest(w http.ResponseWriter, r *http.Request) {
 	nick := findFirstString(profResp, "nickName", "NickName", "nickname", "nick_name", "name")
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            profErr == nil && ticketErr == nil && isCloudOK(profStatus, profResp) && ticket != "",
-		"profile_http":  profStatus,
-		"profile_ok":    profErr == nil && isCloudOK(profStatus, profResp),
-		"wxid":          wxid,
-		"nickname":      nick,
-		"profile_msg":   cloudMessage(profResp),
+		"ok":             profErr == nil && ticketErr == nil && isCloudOK(profStatus, profResp) && ticket != "",
+		"profile_http":   profStatus,
+		"profile_ok":     profErr == nil && isCloudOK(profStatus, profResp),
+		"wxid":           wxid,
+		"nickname":       nick,
+		"profile_msg":    cloudMessage(profResp),
 		"ws_ticket_http": ticketStatus,
-		"ws_ticket_ok":  ticketErr == nil && ticket != "",
-		"ws_ticket_msg": cloudMessage(ticketResp),
+		"ws_ticket_ok":   ticketErr == nil && ticket != "",
+		"ws_ticket_msg":  cloudMessage(ticketResp),
 	})
 }
 
@@ -1121,7 +1121,9 @@ var groupSenderPrefixRe = regexp.MustCompile(`^[a-zA-Z0-9_\-]{5,40}:\n`)
 
 func extractCloudMessages(raw []byte) []map[string]any {
 	var envelope map[string]any
-	if err := json.Unmarshal(raw, &envelope); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&envelope); err != nil {
 		return nil
 	}
 
@@ -1194,9 +1196,9 @@ func truncateRunes(s string, n int) string {
 var eventConfigPath = "/etc/langbot-cloud-bridge/events.json"
 
 type EventConfig struct {
-	PatEnabled    bool   `json:"pat_enabled"`
-	RecallEnabled bool   `json:"recall_enabled"`
-	RecallRule    string `json:"recall_rule"`
+	PatEnabled    bool     `json:"pat_enabled"`
+	RecallEnabled bool     `json:"recall_enabled"`
+	RecallRule    string   `json:"recall_rule"`
 	BotAliases    []string `json:"bot_aliases,omitempty"`
 }
 
@@ -1302,7 +1304,7 @@ func convertSystemEvent(item map[string]any, isGroup bool, from, to string) (str
 		}
 		original := ""
 		if rv, ok := sys["revoke"].(map[string]any); ok {
-			original = lookupMessage(strVal(rv["original_new_msg_id"]))
+			original = lookupMessage(to + "/" + from + "/" + strVal(rv["original_new_msg_id"]))
 		}
 		var b strings.Builder
 		b.WriteString("[撤回通知] " + text + "。")
@@ -1527,15 +1529,23 @@ func convertCloudMessageToLangBot(item map[string]any) (map[string]any, bool) {
 		case msgType == 10002 && cacheText == "收到一条微信系统通知":
 			cacheText = "[拍一拍]"
 		}
-		cacheMessage(cacheID, cacheText)
+		if cacheID != "0" && !secretText.MatchString(cacheText) {
+			cacheMessage(to+"/"+from+"/"+cacheID, cacheText)
+		}
 	}
 	// Drop WeChat system notices (10000: "开启了朋友验证/not friends", 10002: revoke/sysmsg, 51: status sync,
 	// 9999: system). Forwarding them makes the bot reply to its own send-failure notice -> infinite loop.
 	if msgType == 10002 {
+		sys, _ := item["system"].(map[string]any)
+		if strVal(sys["category"]) == "message_recalled" {
+			rv, _ := sys["revoke"].(map[string]any)
+			id := strVal(rv["original_new_msg_id"])
+			forget(to+"/"+from, id)
+			defer func() { msgCacheMu.Lock(); delete(msgCache, to+"/"+from+"/"+id); msgCacheMu.Unlock() }()
+		}
 		if text, ok := convertSystemEvent(item, isGroup, from, to); ok {
 			msgSource := ""
 			if isGroup {
-				log.Printf("[WS->LB] group recall -> bot: group=%s text=%q", from, text)
 				content = "wxid_recall_notice:\n" + text
 				if sender != "" && sender != to {
 					content = sender + ":\n" + text
@@ -1560,8 +1570,7 @@ func convertCloudMessageToLangBot(item map[string]any) (map[string]any, bool) {
 	}
 	switch msgType {
 	case 10000, 10002, 9999, 51:
-		rawItem, _ := json.Marshal(item)
-		log.Printf("[WS->LB] drop system msg type=%d from=%s content=%q raw=%s", msgType, from, truncateRunes(content, 80), truncateRunes(string(rawItem), 4000))
+		log.Printf("[WS->LB] drop system msg type=%d", msgType)
 		return nil, false
 	}
 
@@ -1600,12 +1609,8 @@ func convertCloudMessageToLangBot(item map[string]any) (map[string]any, bool) {
 	}
 
 	// Cloud may deliver MsgSource as a parsed object; try to recover an at-list from it.
-	msRaw := ""
 	if goFields != nil {
 		if m, ok := goFields["MsgSource"].(map[string]any); ok {
-			if bs, err := json.Marshal(m); err == nil {
-				msRaw = string(bs)
-			}
 			if msgSource == "" {
 				for _, k := range []string{"atuserlist", "at_user_list", "AtUserList", "at_users"} {
 					if s := strVal(m[k]); s != "" {
@@ -1663,10 +1668,17 @@ func convertCloudMessageToLangBot(item map[string]any) (map[string]any, bool) {
 		createTime = time.Now().Unix()
 	}
 
-	newMsgID := pickInt("new_msg_id", "NewMsgId", "msg_id", "MsgId", "id")
-
-	if isGroup {
-		log.Printf("[WS->LB] group=%s sender=%s to=%s type=%d has_ms=%v ms_raw=%s push=%q", from, sender, to, msgType, msgSource != "", msRaw, pushContent)
+	newMsgID := pickInt("new_msg_id", "NewMsgId", "svr_id", "msg_id", "MsgId", "id")
+	if pickInt("msg_type", "MsgType", "type") == 1 && from != to && sender != to && isGroup == strings.HasSuffix(from, "@chatroom") {
+		body := content
+		if !isGroup {
+			sender = from
+		} else if a, b, ok := strings.Cut(content, ":\n"); ok && len(a) < 120 {
+			sender = a
+			body = b
+		}
+		mention := !isGroup || isMentionPush(pushContent) || mentionsBotByName(to, body, pushContent) || to != "" && strings.Contains(msgSource, to)
+		content += observe(to+"/"+from, strconv.FormatInt(newMsgID, 10), sender, body, createTime, mention)
 	}
 
 	out := map[string]any{
@@ -1780,11 +1792,7 @@ func (b *Bridge) handleWSGetSyncMsg(w http.ResponseWriter, r *http.Request) {
 		}
 		b.mu.Unlock()
 		if shouldLog {
-			preview := string(raw)
-			if len(preview) > 500 {
-				preview = preview[:500] + "...(truncated)"
-			}
-			log.Printf("[WS] cloud frame: %s", preview)
+			log.Printf("[WS] cloud frame bytes=%d", len(raw))
 		}
 
 		items := extractCloudMessages(raw)
@@ -1828,6 +1836,7 @@ func (b *Bridge) routes() http.Handler {
 	mux.HandleFunc("/GetSyncMsg", b.handleWSGetSyncMsg)
 	mux.HandleFunc("/admin/events/", b.handleEventsPage)
 	mux.HandleFunc("/admin/events/api", b.handleEventsAPI)
+	mux.HandleFunc("/admin/events/memory", b.memoryAPI)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/health" {
@@ -1838,8 +1847,23 @@ func (b *Bridge) routes() http.Handler {
 }
 
 func main() {
+	if err := openKB("/var/lib/langbot-cloud-bridge/memory.db"); err != nil {
+		log.Fatal(err)
+	}
+	go func() {
+		for range time.Tick(time.Hour) {
+			lockKB.Lock()
+			if expire() != nil {
+				log.Print("[memory] cleanup failed")
+			}
+			lockKB.Unlock()
+		}
+	}()
 	cfg := loadConfig()
 	b := newBridge(cfg)
+	if err := b.startManagementTLS(); err != nil {
+		log.Fatalf("[admin] TLS setup failed: %v", err)
+	}
 	log.Printf("Starting langbot-cloud-bridge on %s -> %s (ws: %s)", cfg.ListenAddr, cfg.CloudAPIBase, cfg.CloudWSURL)
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,

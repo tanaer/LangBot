@@ -39,22 +39,22 @@ func TestDropSystemNotice(t *testing.T) {
 func TestSystemEvents(t *testing.T) {
 	pat := map[string]any{"conversation_id": "member", "sender_id": "member", "direction": "incoming", "content": "收到一条微信系统通知",
 		"go_fields": map[string]any{"FromUserName": "member", "ToUserName": "wxid_bot", "MsgType": 10002},
-		"system": map[string]any{"category": "system_notice", "xml_fields": map[string]any{"fromusername": "member"}}}
+		"system":    map[string]any{"category": "system_notice", "xml_fields": map[string]any{"fromusername": "member"}}}
 	out, ok := convertCloudMessageToLangBot(pat)
 	if !ok || out["content"].(map[string]any)["str"] != "[拍一拍] 对方拍了拍你" || out["msg_type"].(int64) != 1 {
 		t.Fatalf("pat: %#v", out)
 	}
 	gpat := map[string]any{"conversation_id": "1@chatroom", "sender_id": "1@chatroom", "direction": "incoming", "is_group": true,
 		"go_fields": map[string]any{"FromUserName": "1@chatroom", "ToUserName": "wxid_bot", "MsgType": 10002},
-		"system": map[string]any{"category": "system_notice", "xml_fields": map[string]any{"fromusername": "member"}}}
+		"system":    map[string]any{"category": "system_notice", "xml_fields": map[string]any{"fromusername": "member"}}}
 	if _, ok := convertCloudMessageToLangBot(gpat); ok {
 		t.Fatal("group pat should be dropped")
 	}
 	rc := map[string]any{"conversation_id": "1@chatroom", "sender_id": "member", "direction": "incoming", "is_group": true, "content": "\"Alice\" recalled a message",
 		"go_fields": map[string]any{"FromUserName": "1@chatroom", "ToUserName": "wxid_bot", "MsgType": 10002},
-		"system": map[string]any{"category": "message_recalled", "text": "\"Alice\" recalled a message"}}
+		"system":    map[string]any{"category": "message_recalled", "text": "\"Alice\" recalled a message"}}
 	eventConfigPath = "/nonexistent"
-	cacheMessage("777", "测试撤回")
+	cacheMessage("wxid_bot/1@chatroom/777", "测试撤回")
 	rc["system"].(map[string]any)["revoke"] = map[string]any{"original_new_msg_id": "777"}
 	out, ok = convertCloudMessageToLangBot(rc)
 	c := out["content"].(map[string]any)["str"].(string)
@@ -74,7 +74,7 @@ func TestEventConfigSwitch(t *testing.T) {
 	defer func() { eventConfigPath = "/nonexistent" }()
 	pat := map[string]any{"conversation_id": "member", "sender_id": "member", "direction": "incoming",
 		"go_fields": map[string]any{"FromUserName": "member", "ToUserName": "wxid_bot", "MsgType": 10002},
-		"system": map[string]any{"category": "system_notice", "xml_fields": map[string]any{"fromusername": "member"}}}
+		"system":    map[string]any{"category": "system_notice", "xml_fields": map[string]any{"fromusername": "member"}}}
 	if _, ok := convertCloudMessageToLangBot(pat); ok {
 		t.Fatal("pat should be off")
 	}

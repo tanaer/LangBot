@@ -1,0 +1,60 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>聊天知识库</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.6 system-ui;margin:auto;max-width:780px;padding:22px;color:#203732;background:#f7f9f8}h1{font-size:22px}a{float:right;color:#167256}input,button,select,textarea{font:inherit;padding:8px;border:1px solid #cedad5;background:white;color:inherit;border-radius:7px;max-width:100%;min-width:0}button{cursor:pointer}button:disabled{opacity:.5}b,small{display:block}small,summary{color:#546962}section,article{padding:16px 0;border-bottom:1px solid #d5dfda}div{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:9px 0}label{display:inline-flex;gap:5px;align-items:center}input[type=checkbox]{accent-color:#097453;width:18px;height:18px}textarea,select,#key{width:100%}.primary{background:#087655;color:white}.red{color:#a53021}p,pre,small{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}#status{color:#80530a}#query{flex:1 1 190px}
+</style>
+<a href="/admin/events/">返回事件开关</a><h1>聊天知识库</h1>
+<select id="rooms" aria-label="选择会话"></select>
+<section><input id="key" aria-label="会话标识" placeholder="机器人ID/用户ID 或 机器人ID/群号@chatroom">
+<div><label><input id="enabled" type="checkbox">启用收录和检索</label><label><input id="share" type="checkbox">跨群共享指定记忆</label></div>
+<div><label>原文保留 <input id="days" type="number" min="1" max="3650" value="180" style="width:90px"> 天</label><button id="save" class="primary">保存设置</button></div>
+<small>仅收录已获同意的会话。重要记忆长期保留，检索命中后会随提问发给模型。缩短期限会清理过期原文。</small></section>
+<section><div><input type="search" id="query" placeholder="搜索内容或发言人"><input id="day" type="date" aria-label="北京时间"><label><input id="notes" type="checkbox">仅记忆</label><button id="search">查询</button></div>
+<details><summary>导入历史 · JSON / JSONL</summary><pre>{"ID":"123","Sender":"小林","Time":1797000000,"Text":"推荐一家面馆"}</pre><small>时间为 Unix 秒或毫秒。使用原消息 ID 才能关联撤回。最多 5000 条，4 MB。</small><input type="file" id="file"><button id="upload">导入当前会话</button></details>
+<p role="status" id="status"></p><pre id="digest"></pre></section>
+<main></main><div><button id="prev">上一页</button><button id="next">下一页</button><button id="clear" class="red">清空当前会话</button></div>
+<script>
+const $=id=>document.getElementById(id), main=document.querySelector('main')
+let offset=0,seq=0,configs=[],active=''
+function draw(r){
+ const box=document.createElement('article')
+ function el(tag,text,parent=box){let x=document.createElement(tag);x.textContent=text;parent.append(x);return x}
+ el('small',new Date(r.Time*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+' · '+r.Sender)
+ el('p',r.Text||'原文已过期')
+ let note=el('textarea','');note.value=r.Note;note.placeholder='长期记忆（留空删除记忆）'
+ const bar=el('div',''),label=el('label','群共享',bar),check=el('input','',label)
+ check.type='checkbox';check.checked=r.Shared;check.disabled=!$('share').checked
+ el('button','保存记忆',bar).onclick=()=>run('edit',{Row:{ID:r.ID,Note:note.value,Shared:check.checked&&!!note.value&&!check.disabled}})
+ let del=el('button','删除记录',bar);del.className='red';del.onclick=()=>confirm('删除此条原文及记忆？')&&run('delete',{Row:{ID:r.ID}})
+ main.append(box)
+}
+async function run(Op='list',extra={}){
+ let Key=$('key').value.trim(),id=++seq
+ if(Op!=='list'&&Op!=='save'&&(!Key||Key!==active))return
+ $('status').textContent='处理中…'
+ try{
+ let res=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json','X-Memory':'1'},body:JSON.stringify({Op,Key,Days:+$('days').value,Enabled:$('enabled').checked,Share:$('share').checked,Offset:offset,Query:$('query').value,Day:$('day').value,Row:{Text:$('notes').checked?'notes':''},...extra})})
+ if(!res.ok)throw Error(await res.text())
+ let d=await res.json();if(id!==seq)return
+ active=Key;configs=d.rooms
+ let c=configs.find(x=>x.Key===Key)
+ $('rooms').replaceChildren(new Option('选择会话或新增…',''))
+ for(let k of new Set([...configs.map(x=>x.Key),...Object.keys(d.seen),Key]))if(k)$('rooms').add(new Option((k.endsWith('@chatroom')?'群聊':'私聊')+' · '+k+(configs.find(x=>x.Key===k)?.Enabled?' · 已开启':''),k))
+ $('rooms').value=Key;$('enabled').checked=!!c?.Enabled;$('share').checked=!!c?.Share;$('share').disabled=!Key.endsWith('@chatroom');$('days').value=c?.Days||180
+ $('digest').textContent=d.summary&&Key?'当日摘要 · 北京时间\n'+d.summary:''
+ main.replaceChildren();d.list.slice(0,50).forEach(draw)
+ $('status').textContent=Op==='import'?'新增 '+d.added+' 条，跳过 '+(extra.Rows.length-d.added)+' 条':Op!=='list'?'已保存':!Key?'请选择会话，或填写会话标识':!d.list.length?'暂无匹配记录':'第 '+(offset/50+1)+' 页'
+ $('prev').disabled=!offset;$('next').disabled=d.list.length<=50;$('upload').disabled=!c?.Enabled;$('clear').disabled=!c
+ }catch(e){$('status').textContent=e.message}
+}
+function choose(){offset=0;active='';main.replaceChildren();$('digest').textContent='';run()}
+$('rooms').onchange=()=>{$('key').value=$('rooms').value;choose()}
+$('key').oninput=()=>{seq++;active='';main.replaceChildren();$('digest').textContent='';$('enabled').checked=$('share').checked=false;$('share').disabled=!$('key').value.endsWith('@chatroom');$('days').value=180}
+$('save').onclick=()=>{if(confirm('确认保存 '+$('key').value+' 的设置并按期限清理？'))run('save')}
+$('search').onclick=$('day').onchange=$('notes').onchange=choose
+$('query').onsearch=choose
+$('prev').onclick=()=>{offset=Math.max(0,offset-50);run()}
+$('next').onclick=()=>{offset+=50;run()}
+$('clear').onclick=()=>confirm('永久删除 '+active+' 的所有原文与记忆？')&&run('clear')
+$('upload').onclick=async()=>{try{let k=active,f=$('file').files[0];if(!f||f.size>4194304)throw Error();let str=(await f.text()).trim(),Rows=str.startsWith('[')?JSON.parse(str):str.split(/\r?\n/).map(x=>JSON.parse(x));if(k&&k===active&&confirm('导入 '+Rows.length+' 条至 '+k+'？'))run('import',{Rows})}catch{$('status').textContent='请检查文件格式和大小'}}
+run()
+</script></html>
