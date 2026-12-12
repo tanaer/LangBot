@@ -34,12 +34,13 @@ type Config struct {
 }
 
 type Bridge struct {
-	cfg         Config
-	httpClient  *http.Client
-	mediaClient *http.Client
-	upgrader    websocket.Upgrader
-	mu          sync.Mutex
-	wsLogCount  int
+	cfg          Config
+	httpClient   *http.Client
+	mediaClient  *http.Client
+	upgrader     websocket.Upgrader
+	mu           sync.Mutex
+	wsLogCount   int
+	roomAccounts sync.Map
 }
 
 func loadConfig() Config {
@@ -1350,9 +1351,7 @@ func (b *Bridge) warmBotNick(token string) {
 }
 
 func (b *Bridge) tryWarmBotNick(token string) bool {
-	botNickMu.Lock()
-	have := len(botNicks) > 0
-	botNickMu.Unlock()
+	_, have := b.roomAccounts.Load(token)
 	if have {
 		return true
 	}
@@ -1367,6 +1366,7 @@ func (b *Bridge) tryWarmBotNick(token string) bool {
 	nick := findFirstString(resp, "nickName", "NickName", "nickname", "nick_name", "alias", "name")
 	if wxid != "" && nick != "" {
 		setBotNick(wxid, nick)
+		b.roomAccounts.Store(token, wxid)
 		return true
 	}
 	return false
@@ -1510,6 +1510,11 @@ func convertCloudMessageToLangBot(item map[string]any) (map[string]any, bool) {
 	}
 
 	msgType := pickInt("msg_type", "MsgType", "type")
+	if isGroup && (msgType == 10000 || msgType == 10002) {
+		if name := roomRename(item, topContent); name != "" {
+			storeRoomName(to+"/"+from, name, true)
+		}
+	}
 	if msgType == 0 {
 		msgType = 1
 	}
@@ -1742,6 +1747,9 @@ func (b *Bridge) handleWSGetSyncMsg(w http.ResponseWriter, r *http.Request) {
 	defer clientConn.Close()
 
 	log.Printf("[WS] bridged LangBot <-> Cloud ws/sync for token=%s", maskToken(token))
+	ctx, stopRooms := context.WithCancel(r.Context())
+	defer stopRooms()
+	go b.refreshRoomNames(ctx, token)
 
 	var writeMu sync.Mutex
 	done := make(chan struct{})
@@ -1800,6 +1808,11 @@ func (b *Bridge) handleWSGetSyncMsg(w http.ResponseWriter, r *http.Request) {
 			converted, ok := convertCloudMessageToLangBot(item)
 			if !ok {
 				continue
+			}
+			from := strVal(converted["from_user_name"])
+			to := strVal(converted["to_user_name"])
+			if strings.HasSuffix(from, "@chatroom") && validScope.MatchString(to+"/"+from) {
+				b.roomAccounts.LoadOrStore(token, to)
 			}
 			payload, err := json.Marshal(converted)
 			if err != nil {

@@ -38,7 +38,11 @@ async function run(Op='list',extra={}){
  active=Key;configs=d.rooms
  let c=configs.find(x=>x.Key===Key)
  $('rooms').replaceChildren(new Option('选择会话或新增…',''))
- for(let k of new Set([...configs.map(x=>x.Key),...Object.keys(d.seen),Key]))if(k)$('rooms').add(new Option((k.endsWith('@chatroom')?'群聊':'私聊')+' · '+k+(configs.find(x=>x.Key===k)?.Enabled?' · 已开启':''),k))
+ const names=d.group_names||{}
+ for(let k of new Set([...configs.map(x=>x.Key),...Object.keys(names),...Object.keys(d.seen),Key]))if(k){
+  const label=names[k]?'群聊 · '+names[k]+' ('+k.split('/').pop()+')':(k.endsWith('@chatroom')?'群聊':'私聊')+' · '+k
+  $('rooms').add(new Option(label+(configs.find(x=>x.Key===k)?.Enabled?' · 已开启':''),k))
+ }
  $('rooms').value=Key;$('enabled').checked=!!c?.Enabled;$('share').checked=!!c?.Share;$('share').disabled=!Key.endsWith('@chatroom');$('days').value=c?.Days||180
  $('digest').textContent=d.summary&&Key?'当日摘要 · 北京时间\n'+d.summary:''
  main.replaceChildren();d.list.slice(0,50).forEach(draw)
@@ -57,4 +61,18 @@ $('next').onclick=()=>{offset+=50;run()}
 $('clear').onclick=()=>confirm('永久删除 '+active+' 的所有原文与记忆？')&&run('clear')
 $('upload').onclick=async()=>{try{let k=active,f=$('file').files[0];if(!f||f.size>4194304)throw Error();let str=(await f.text()).trim(),Rows=str.startsWith('[')?JSON.parse(str):str.split(/\r?\n/).map(x=>JSON.parse(x));if(k&&k===active&&confirm('导入 '+Rows.length+' 条至 '+k+'？'))run('import',{Rows})}catch{$('status').textContent='请检查文件格式和大小'}}
 run()
+setInterval(async()=>{
+ if(document.hidden)return
+ try{
+  const response=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json','X-Memory':'1'},body:JSON.stringify({Op:'list'})})
+  if(!response.ok)return
+  const d=await response.json()
+  for(const [k,name] of Object.entries(d.group_names||{})){
+   const label='群聊 · '+name+' ('+k.split('/').pop()+')'+(d.rooms.some(x=>x.Key===k&&x.Enabled)?' · 已开启':'')
+   const option=Array.from($('rooms').options).find(o=>o.value===k)
+   if(option)option.textContent=label
+   else $('rooms').add(new Option(label,k))
+  }
+ }catch{}
+},30000)
 </script></html>

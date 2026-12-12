@@ -66,6 +66,10 @@ func openKB(path string) error {
 		db.Close()
 		return e
 	}
+	if _, e = db.Exec("CREATE TABLE IF NOT EXISTS group_names(k TEXT PRIMARY KEY,name TEXT NOT NULL,checked INTEGER NOT NULL)"); e != nil {
+		db.Close()
+		return e
+	}
 	kb = db
 	return expire()
 }
@@ -376,5 +380,5 @@ func (b *Bridge) memoryAPI(w http.ResponseWriter, r *http.Request) {
 			points.Close()
 		}
 	}
-	writeJSON(w, 200, map[string]any{"rooms": rooms, "list": list, "summary": summary, "added": n, "seen": seen})
+	writeJSON(w, 200, map[string]any{"rooms": rooms, "list": list, "summary": summary, "added": n, "seen": seen, "group_names": roomLabels()})
 }
