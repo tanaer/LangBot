@@ -1,5 +1,7 @@
 # 微信定制版
 
+若 GHCR 推送失败，从对应 Actions 运行页面下载备用镜像包（保留 3 天）。解压外层 ZIP 后执行 `docker load -i langbot-wechat.tar.gz`。
+
 基线为官方 v4.12.2。保留 master 同步上游。推送到 custom-wechat 后，Actions 测试桥接并发布 ghcr.io/tanaer/langbot-wechat:<完整提交 SHA>。首次使用需在 fork 启用 Actions。构建不自动切换生产。
 
 镜像只替换 WeChatPad 适配器。升级时合并官方稳定标签，更新 custom/Dockerfile 的基础镜像摘要，核对该版本未修改的适配器 SHA256，复查图片异常和事件转换处理。若上游已修复则去掉对应修改。切换前备份完整数据，将 Compose 两个服务指向验证后的镜像摘要，同时去掉原适配器挂载。回滚时恢复原 Compose 和配套数据。

@@ -13,10 +13,10 @@ jobs:
     env:
       IMAGE: ghcr.io/tanaer/langbot-wechat
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: custom/bridge/go.mod
           cache-dependency-path: custom/bridge/go.sum
@@ -27,9 +27,30 @@ jobs:
           docker build -f custom/Dockerfile --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:$GITHUB_SHA" .
           path=src/langbot/pkg/platform/sources/wechatpad.py
           docker run --rm --network none --entrypoint cat "$IMAGE:$GITHUB_SHA" "/app/$path" | cmp - "$path"
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: docker push "$IMAGE:$GITHUB_SHA"
+      - name: Publish image
+        id: publish
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if docker push "$IMAGE:$GITHUB_SHA" 2>&1 | tee push.log; then
+              docker manifest inspect "$IMAGE:$GITHUB_SHA" >/dev/null
+              exit 0
+            fi
+            grep -qiE 'denied|unauthorized|forbidden' push.log && break
+            sleep "$((attempt * 5))"
+          done
+          echo "::error::$(tail -1 push.log | cut -c1-250)"
+          exit 1
+      - if: failure() && steps.publish.outcome == 'failure'
+        run: docker save "$IMAGE:$GITHUB_SHA" | gzip -1 > langbot-wechat.tar.gz
+      - if: failure() && steps.publish.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: langbot-wechat-${{ github.sha }}
+          path: langbot-wechat.tar.gz
+          retention-days: 3
