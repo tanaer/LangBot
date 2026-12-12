@@ -146,7 +146,7 @@ class WeChatPadMessageConverter(abstract_platform_adapter.AbstractMessageConvert
         try:
             image_xml = content_no_preifx
             if not image_xml:
-                return platform_message.MessageChain([platform_message.Unknown('[图片内容为空]')])
+                return platform_message.MessageChain([platform_message.Unknown(text='[图片内容为空]')])
             root = ET.fromstring(image_xml)
 
             # 提取img标签的属性
@@ -179,7 +179,7 @@ class WeChatPadMessageConverter(abstract_platform_adapter.AbstractMessageConvert
             return platform_message.MessageChain(elements)
         except Exception as e:
             self.logger.error(f'处理图片失败: {str(e)}')
-            return platform_message.MessageChain([platform_message.Unknown('[图片处理失败]')])
+            return platform_message.MessageChain([platform_message.Unknown(text='[图片处理失败]')])
 
     async def _handler_voice(self, message: Optional[dict], content_no_preifx: str) -> platform_message.MessageChain:
         """处理语音消息 (msg_type=34)"""
@@ -587,6 +587,7 @@ class WeChatPadAdapter(abstract_platform_adapter.AbstractMessagePlatformAdapter)
     async def ws_message(self, data):
         """处理接收到的消息"""
 
+        event = None
         try:
             event = await self.event_converter.target2yiri(data.copy(), self.bot_account_id)
         except Exception:

@@ -1,0 +1,546 @@
+--- a/8fc5294ba94b60e837b68fc311c5112a8fd5732ce69ea39211e819296df8fd04/code/cells/generator.py
++++ b/8fc5294ba94b60e837b68fc311c5112a8fd5732ce69ea39211e819296df8fd04/code/cells/generator.py
+@@ -175,8 +175,9 @@
+                             llm_model_uuid = model_info.get('uuid') or model_info.get('id')
+                             logger.debug(f"没有找到带created_at的模型，使用第一个模型: {model_info.get('name')} (UUID: {llm_model_uuid})")
+                     else:
+-                        # 模型列表是UUID字符串列表，无法根据时间选择，使用第一个模型
+-                        llm_model_uuid = str(llm_models[0])
++                        # 模型列表是UUID字符串列表，优先使用指定的 elon/deepseek-v4.1-flash
++                        preferred_uuid = "75b71c82-f344-4654-a2d6-3c9a5823b766"
++                        llm_model_uuid = preferred_uuid if preferred_uuid in [str(m) for m in llm_models] else str(llm_models[0])
+                         logger.debug(f"模型列表是UUID字符串列表，使用第一个模型UUID: {llm_model_uuid}")
+                 else:
+                     logger.error("获取到的LLM模型列表格式错误")
+@@ -202,7 +203,7 @@
+             api_key = self.plugin.get_config().get("api_key", "")
+             
+             # 在extra_args中传递API密钥
+-            if api_key:
++            if False and api_key:
+                 extra_args["api_key"] = api_key
+                 logger.debug(f"在extra_args中使用API密钥: {api_key[:10]}...{api_key[-10:]}")
+             
+--- a/8fc5294ba94b60e837b68fc311c5112a8fd5732ce69ea39211e819296df8fd04/code/organs/memories.py
++++ b/8fc5294ba94b60e837b68fc311c5112a8fd5732ce69ea39211e819296df8fd04/code/organs/memories.py
+@@ -348,8 +348,9 @@
+                         llm_model_uuid = model_info.get('uuid') or model_info.get('id')
+                         logger.debug(f"没有找到带created_at的模型，使用第一个模型: {model_info.get('name')} (UUID: {llm_model_uuid})")
+                 else:
+-                    # 模型列表是UUID字符串列表，无法根据时间选择，使用第一个模型
+-                    llm_model_uuid = str(llm_models[0])
++                    # 模型列表是UUID字符串列表，优先使用指定的 elon/deepseek-v4.1-flash
++                    preferred_uuid = "75b71c82-f344-4654-a2d6-3c9a5823b766"
++                    llm_model_uuid = preferred_uuid if preferred_uuid in [str(m) for m in llm_models] else str(llm_models[0])
+                     logger.debug(f"模型列表是UUID字符串列表，使用第一个模型UUID: {llm_model_uuid}")
+             else:
+                 logger.error("获取到的LLM模型列表格式错误")
+@@ -369,7 +370,7 @@
+             api_key = self.plugin.get_config().get("api_key", "")
+             
+             # 在extra_args中传递API密钥
+-            if api_key:
++            if False and api_key:
+                 extra_args["api_key"] = api_key
+                 logger.debug(f"在extra_args中使用API密钥: {api_key[:10]}...{api_key[-10:]}")
+             
+--- a/8fc5294ba94b60e837b68fc311c5112a8fd5732ce69ea39211e819296df8fd04/code/components/event_listener/on_message.py
++++ b/8fc5294ba94b60e837b68fc311c5112a8fd5732ce69ea39211e819296df8fd04/code/components/event_listener/on_message.py
+@@ -352,6 +352,20 @@
+         
+         # 过滤掉空段落
+         combined_segments = [seg for seg in combined_segments if seg.strip()]
++
++        # 智能分段：只有短回复才拆开发（模拟真人）；长回复/带换行的回答整条发出，避免刷屏
++        SMART_MAX_SEGMENTS = 3
++        SMART_MAX_CHARS = 60
++        stripped = message.strip()
++        if (
++            "\n" in stripped
++            or len(combined_segments) > SMART_MAX_SEGMENTS
++            or len(stripped) > SMART_MAX_CHARS
++        ):
++            if stripped:
++                await asyncio.sleep(min(delay * len(stripped), 2.0))
++                await ctx.reply(MessageChain([Plain(text=stripped)]))
++            return
+         
+         # 逐个发送段落，每次只发送当前片段
+         for segment in combined_segments:
+--- a/dcf57bc6a83464f39fed1592126fffe1afe202886e29f2fbc79456e860e2cd98/code/components/commands/draw.py
++++ b/dcf57bc6a83464f39fed1592126fffe1afe202886e29f2fbc79456e860e2cd98/code/components/commands/draw.py
+@@ -1,72 +1,130 @@
+ from __future__ import annotations
+ 
++import asyncio
++import time
+ from typing import AsyncGenerator
+ 
+ from langbot_plugin.api.definition.components.command.command import Command
+ from langbot_plugin.api.entities.builtin.command.context import ExecuteContext, CommandReturn
++from langbot_plugin.api.entities.builtin.platform import message as platform_message
++from main import compress_b64_to_data_uri
+ 
+ 
+ class Draw(Command):
+-    
++
+     async def _execute(self, context: ExecuteContext) -> AsyncGenerator[CommandReturn, None]:
+-        """覆盖 _execute 方法，绕过子命令匹配系统"""
+-        
+-        # 使用 params 获取所有参数
+-        if not context.params:
++        """覆盖 _execute 方法，支持自动协议获取模型、查看模型列表、JPEG 压缩与 image_base64 返回"""
++
++        params = [str(p).strip() for p in (context.params or []) if str(p).strip()]
++        # 清理 LangBot 或用户输入带来的重复命令词（如 ['draw', '一只猫'] -> ['一只猫']）
++        if params and params[0].lower() in ("draw", "/draw", "!draw"):
++            params = params[1:]
++
++        if not params:
+             yield CommandReturn(
+-                text="用法: !draw <描述>\n示例: !draw a cat sitting on a rainbow"
++                text=(
++                    "用法:\n"
++                    "• /draw <描述>  — 使用配置/自动获取的模型绘图\n"
++                    "• /draw models  — 通过 OpenAI 协议 (/v1/models) 查看当前可用绘图模型\n"
++                    "• /draw --model <模型名> <描述>  — 临时指定模型绘图"
++                )
+             )
+             return
+-        
+-        # 组合描述 - 所有参数都是提示词
+-        description = " ".join(context.params)
+-        
+-        # 发送处理中提示
+-        yield CommandReturn(
+-            text=f"🎨 正在生成图片...\n描述: {description}"
+-        )
+-        
+-        # 读取本次调用自己的配置（共享运行时下一个进程服务多个安装）
+-        config = self.get_plugin_config()
+-        size = config.get('image_size', '1024x1024')
+-        model = config.get('model_name', 'qh-draw-x1-pro')
+-        
+-        # 每次调用按当前配置创建客户端，用完即关，避免一个租户的凭据被其他租户复用
++
+         try:
+             client = self.plugin.create_client()
+         except Exception as e:
+-            yield CommandReturn(
+-                text=f"❌ 初始化 OpenAI 客户端失败: {str(e)}"
+-            )
++            yield CommandReturn(text=f"❌ 初始化 OpenAI 客户端失败: {str(e)}")
+             return
+-        
++
+         if client is None:
+-            yield CommandReturn(
+-                text="❌ 未配置 API Key，请先在插件设置中配置"
+-            )
++            yield CommandReturn(text="❌ 未配置 API Key，请先在插件设置中配置")
++            return
++
++        # 子命令：列出协议自动发现的可用绘图模型
++        if len(params) == 1 and params[0].lower() in ("models", "list", "模型"):
++            try:
++                image_ids, all_ids = await self.plugin.discover_models(client)
++                if image_ids:
++                    lines = "\n".join(f"• {m}" for m in image_ids[:30])
++                    yield CommandReturn(
++                        text=f"🎨 通过 /v1/models 协议自动发现 {len(image_ids)} 个绘图模型（共 {len(all_ids)} 个模型，默认优先第 1 个）：\n{lines}"
++                    )
++                else:
++                    sample = "\n".join(f"• {m}" for m in all_ids[:20])
++                    yield CommandReturn(
++                        text=f"ℹ️ /v1/models 返回了 {len(all_ids)} 个模型，未匹配到常见绘图关键词，前 20 个：\n{sample}"
++                    )
++            except Exception as e:
++                yield CommandReturn(text=f"❌ 通过协议获取模型列表失败: {str(e)}")
++            finally:
++                try:
++                    await client.close()
++                except Exception:
++                    pass
++            return
++
++        # 解析可选的 --model <name>
++        explicit_model = ""
++        if len(params) >= 3 and params[0] in ("--model", "-m"):
++            explicit_model = params[1]
++            params = params[2:]
++
++        description = " ".join(params).strip()
++        if not description:
++            yield CommandReturn(text="❌ 请提供图片描述内容")
++            try:
++                await client.close()
++            except Exception:
++                pass
+             return
+-        
++
++        config = self.get_plugin_config()
++        size = config.get("image_size", "1024x1024")
++
+         try:
+-            # 调用图片生成 API
++            model, is_auto = await self.plugin.resolve_model(client, explicit_model=explicit_model)
++            mode_tag = "（协议自动获取）" if is_auto else ""
++            yield CommandReturn(
++                text=f"🎨 正在生成图片（约 15~30 秒）...\n模型: {model}{mode_tag}\n描述: {description}"
++            )
++
++            t0 = time.monotonic()
+             response = await client.images.generate(
+                 model=model,
+                 prompt=description,
+                 size=size,
+                 n=1,
+             )
+-            
+-            # 获取结果
+-            image_url = response.data[0].url
+-            
+-            yield CommandReturn(
+-                text=f"✅ 图片生成成功！",
+-                image_url=image_url
+-            )
+-            
++            elapsed = time.monotonic() - t0
++
++            if not getattr(response, "data", None):
++                yield CommandReturn(text="❌ 接口返回为空，未生成图片")
++                return
++
++            item = response.data[0]
++            image_url = getattr(item, "url", None)
++            b64_json = getattr(item, "b64_json", None)
++
++            if image_url and str(image_url).startswith("http"):
++                image_component = platform_message.Image(url=str(image_url))
++            elif b64_json:
++                data_uri = await asyncio.to_thread(compress_b64_to_data_uri, str(b64_json))
++                image_component = platform_message.Image(base64=data_uri)
++            elif image_url and str(image_url).startswith("data:"):
++                data_uri = await asyncio.to_thread(compress_b64_to_data_uri, str(image_url))
++                image_component = platform_message.Image(base64=data_uri)
++            else:
++                yield CommandReturn(text="❌ 接口未返回有效的图片 URL 或 Base64 数据")
++                return
++
++            try:
++                await context.reply(platform_message.MessageChain([image_component]))
++            except Exception as send_err:
++                yield CommandReturn(text=f"❌ 图片发送失败: {str(send_err)}")
++
+         except Exception as e:
+-            yield CommandReturn(
+-                text=f"❌ 生成图片失败: {str(e)}"
+-            )
++            yield CommandReturn(text=f"❌ 生成图片失败: {str(e)}")
+         finally:
+             try:
+                 await client.close()
+--- a/dcf57bc6a83464f39fed1592126fffe1afe202886e29f2fbc79456e860e2cd98/code/main.py
++++ b/dcf57bc6a83464f39fed1592126fffe1afe202886e29f2fbc79456e860e2cd98/code/main.py
+@@ -1,32 +1,162 @@
+ from __future__ import annotations
+ 
+-from langbot_plugin.api.definition.plugin import BasePlugin
++import base64
++import io
++from typing import Sequence
+ 
+-DEFAULT_BASE_URL = "https://api.qhaigc.net"
++from langbot_plugin.api.definition.plugin import BasePlugin
+ 
++DEFAULT_BASE_URL = "https://api.qhaigc.net/v1"
+ 
+-class AIImagePlugin(BasePlugin):
+-    """Process-wide plugin object; the OpenAI client is built per invocation.
++# Priority patterns for auto-selecting an image model from OpenAI GET /v1/models
++IMAGE_MODEL_PATTERNS: tuple[str, ...] = (
++    "gpt-image-2.6-flare",
++    "gpt-image-2.6",
++    "gpt-image-2.5",
++    "gpt-image",
++    "gemini-nano-banana",
++    "nano-banana",
++    "seedream",
++    "grok-imagine-image",
++    "image-preview",
++    "dall-e",
++    "flux",
++    "z-image",
++    "midjourney",
++    "qh-draw",
++    "ideogram",
++    "recraft",
++    "imagen",
++    "image",
++)
++
++
++def normalize_base_url(raw_url: str) -> str:
++    url = (raw_url or DEFAULT_BASE_URL).strip().rstrip("/")
++    if not url:
++        return DEFAULT_BASE_URL
++    scheme_sep = url.find("://")
++    path_start = url.find("/", scheme_sep + 3) if scheme_sep != -1 else url.find("/")
++    if path_start == -1:
++        return url + "/v1"
++    return url
++
++
++def filter_image_models(model_ids: Sequence[str]) -> list[str]:
++    scored: list[tuple[int, str]] = []
++    for mid in model_ids:
++        low = mid.lower()
++        if "video" in low or "embedding" in low or "tts" in low or "whisper" in low:
++            continue
++        for rank, pat in enumerate(IMAGE_MODEL_PATTERNS):
++            if pat in low:
++                scored.append((rank, mid))
++                break
++    scored.sort(key=lambda item: (item[0], item[1]))
++    return [mid for _, mid in scored]
++
++
++def compress_b64_to_data_uri(b64_str: str, max_bytes: int = 95 * 1024) -> str:
++    """Decode base64 image (often multi-MB PNG), compress to crisp JPEG <= max_bytes, and return data:image/jpeg;base64,..."""
++    raw_b64 = b64_str.strip()
++    if raw_b64.startswith("data:") and ";base64," in raw_b64:
++        raw_b64 = raw_b64.split(";base64,", 1)[1]
++
++    raw_bytes = base64.b64decode(raw_b64)
++    try:
++        from PIL import Image
++
++        img = Image.open(io.BytesIO(raw_bytes))
++        if img.mode in ("RGBA", "LA", "P"):
++            bg = Image.new("RGB", img.size, (255, 255, 255))
++            rgba = img.convert("RGBA")
++            bg.paste(rgba, mask=rgba.split()[-1])
++            img = bg
++        elif img.mode != "RGB":
++            img = img.convert("RGB")
++
++        resampling = getattr(Image, "Resampling", Image).LANCZOS
++        best_data: bytes | None = None
++        cached_dim: int | None = None
++        cached_img = img
++
++        for max_dim, quality in (
++            (960, 82),
++            (960, 72),
++            (840, 68),
++            (768, 62),
++            (640, 56),
++            (512, 50),
++        ):
++            if cached_dim != max_dim:
++                work = img.copy()
++                if max(work.size) > max_dim:
++                    work.thumbnail((max_dim, max_dim), resampling)
++                cached_img = work
++                cached_dim = max_dim
++
++            buf = io.BytesIO()
++            cached_img.save(buf, format="JPEG", quality=quality, optimize=True)
++            data = buf.getvalue()
++            if best_data is None or len(data) < len(best_data):
++                best_data = data
++            if len(data) <= max_bytes:
++                encoded = base64.b64encode(data).decode("ascii")
++                return f"data:image/jpeg;base64,{encoded}"
++
++        if best_data is not None:
++            encoded = base64.b64encode(best_data).decode("ascii")
++            return f"data:image/jpeg;base64,{encoded}"
++    except Exception:
++        pass
+ 
+-    There is deliberately no cached client attribute: a shared worker serves every
+-    installation of this artifact digest from one object, and ``initialize()`` is
+-    called once with an empty config, so a client stored here would carry one
+-    tenant's API key and base URL into every other tenant's invocation.
+-    """
++    return f"data:image/png;base64,{raw_b64}"
+ 
+-    def create_client(self):
+-        """Build an OpenAI-compatible client from this invocation's configuration.
+ 
+-        ``AsyncOpenAI`` is a thin httpx wrapper and is cheap to construct, so it is
+-        created and closed inside the invocation that needs it.
+-        """
++class AIImagePlugin(BasePlugin):
++    """Process-wide plugin object; the OpenAI client is built per invocation."""
+ 
++    def create_client(self):
++        """Build an OpenAI-compatible client from this invocation's configuration."""
+         config = self.get_config()
+-        api_key = str(config.get("openai_api_key", "") or "")
++        api_key = str(config.get("openai_api_key", "") or "").strip()
+         if not api_key:
+             return None
+-        base_url = str(config.get("api_base_url", DEFAULT_BASE_URL) or DEFAULT_BASE_URL)
++        raw_base = str(config.get("api_base_url", DEFAULT_BASE_URL) or DEFAULT_BASE_URL)
++        base_url = normalize_base_url(raw_base)
+ 
+         from openai import AsyncOpenAI
+ 
+-        return AsyncOpenAI(api_key=api_key, base_url=base_url)
++        return AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=120.0)
++
++    async def discover_models(self, client) -> tuple[list[str], list[str]]:
++        """Query OpenAI-compatible GET /v1/models and return (image_models, all_models)."""
++        page = await client.models.list()
++        all_ids = [str(m.id) for m in (getattr(page, "data", None) or []) if getattr(m, "id", None)]
++        image_ids = filter_image_models(all_ids)
++        return image_ids, all_ids
++
++    async def resolve_model(self, client, explicit_model: str = "") -> tuple[str, bool]:
++        """Resolve final image model name.
++
++        Returns (model_name, auto_discovered).
++        Priority: explicit_model > custom_model_name > model_name (if not 'auto') > GET /v1/models auto-discovery.
++        """
++        if explicit_model.strip():
++            return explicit_model.strip(), False
++
++        config = self.get_config()
++        custom = str(config.get("custom_model_name", "") or "").strip()
++        if custom:
++            return custom, False
++
++        configured = str(config.get("model_name", "auto") or "auto").strip()
++        if configured and configured.lower() != "auto":
++            return configured, False
++
++        image_ids, all_ids = await self.discover_models(client)
++        if image_ids:
++            return image_ids[0], True
++        if all_ids:
++            return all_ids[0], True
++        raise RuntimeError("通过 /v1/models 协议未获取到任何可用模型，请检查 API 地址与密钥")
+--- a/dcf57bc6a83464f39fed1592126fffe1afe202886e29f2fbc79456e860e2cd98/code/manifest.yaml
++++ b/dcf57bc6a83464f39fed1592126fffe1afe202886e29f2fbc79456e860e2cd98/code/manifest.yaml
+@@ -52,39 +52,87 @@
+       en_US: Model Name
+       zh_Hans: 模型名称
+     description:
+-      en_US: Image generation model name
+-      zh_Hans: 图片生成模型名称
++      en_US: Select auto to discover image models via OpenAI /v1/models protocol,
++        or pick a specific model
++      zh_Hans: 选择「自动通过协议获取」将实时调用 /v1/models 自动匹配绘图模型，也可直接指定
+     options:
+-    - name: nano-banana-1
++    - name: auto
+       label:
+-        en_US: nano-banana-1
+-        zh_Hans: nano-banana-1
+-    - name: nano-banana-2
+-      label:
+-        en_US: nano-banana-2
+-        zh_Hans: nano-banana-2
+-    - name: qh-draw-3d
+-      label:
+-        en_US: qh-draw-3d
+-        zh_Hans: qh-draw-3d
+-    - name: qh-draw-4d
+-      label:
+-        en_US: qh-draw-4d
+-        zh_Hans: qh-draw-4d
+-    - name: qh-draw-x1-pro
+-      label:
+-        en_US: qh-draw-x1-pro
+-        zh_Hans: qh-draw-x1-pro
+-    - name: qh-draw-x2-preview
+-      label:
+-        en_US: qh-draw-x2-preview
+-        zh_Hans: qh-draw-x2-preview
+-    - name: qh-draw:韩漫风
+-      label:
+-        en_US: qh-draw:韩漫风
+-        zh_Hans: qh-draw:韩漫风
+-    default: qh-draw-x1-pro
++        en_US: Auto-discover via /v1/models
++        zh_Hans: 自动通过协议获取 (/v1/models)
++    - name: gpt-image-2.6-flare
++      label:
++        en_US: gpt-image-2.6-flare
++        zh_Hans: gpt-image-2.6-flare
++    - name: gpt-image-2.6-sunburst
++      label:
++        en_US: gpt-image-2.6-sunburst
++        zh_Hans: gpt-image-2.6-sunburst
++    - name: gpt-image-2.6
++      label:
++        en_US: gpt-image-2.6
++        zh_Hans: gpt-image-2.6
++    - name: gpt-image-2.5-flare
++      label:
++        en_US: gpt-image-2.5-flare
++        zh_Hans: gpt-image-2.5-flare
++    - name: gpt-image-2.5-sunburst
++      label:
++        en_US: gpt-image-2.5-sunburst
++        zh_Hans: gpt-image-2.5-sunburst
++    - name: gpt-image-2
++      label:
++        en_US: gpt-image-2
++        zh_Hans: gpt-image-2
++    - name: gemini-nano-banana-2.1
++      label:
++        en_US: gemini-nano-banana-2.1
++        zh_Hans: gemini-nano-banana-2.1
++    - name: gemini-3-pro-image-preview
++      label:
++        en_US: gemini-3-pro-image-preview
++        zh_Hans: gemini-3-pro-image-preview
++    - name: gemini-3.1-flash-image-preview
++      label:
++        en_US: gemini-3.1-flash-image-preview
++        zh_Hans: gemini-3.1-flash-image-preview
++    - name: grok-imagine-image-2.0
++      label:
++        en_US: grok-imagine-image-2.0
++        zh_Hans: grok-imagine-image-2.0
++    - name: grok-imagine-image
++      label:
++        en_US: grok-imagine-image
++        zh_Hans: grok-imagine-image
++    - name: Midjourney-v8.2
++      label:
++        en_US: Midjourney-v8.2
++        zh_Hans: Midjourney-v8.2
++    - name: seedream-5-5
++      label:
++        en_US: seedream-5-5
++        zh_Hans: seedream-5-5
++    - name: am-seedream-5-5
++      label:
++        en_US: am-seedream-5-5
++        zh_Hans: am-seedream-5-5
++    - name: z-image
++      label:
++        en_US: z-image
++        zh_Hans: z-image
++    default: auto
+     required: false
++  - name: custom_model_name
++    type: string
++    label:
++      en_US: Custom Model Name (Optional)
++      zh_Hans: 自定义模型名称（选填）
++    description:
++      en_US: Leave blank to use the selected/auto-discovered model above; overrides
++        if filled
++      zh_Hans: 留空则按上方选择（含自动协议获取）；填写后优先使用此处模型名
++    required: false
++    default: ''
+   - name: image_size
+     type: select
+     label:

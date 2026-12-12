@@ -1,0 +1,35 @@
+name: WeChat image
+on:
+  push:
+    branches: [custom-wechat]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    if: github.repository == 'tanaer/LangBot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/tanaer/langbot-wechat
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: custom/bridge/go.mod
+          cache-dependency-path: custom/bridge/go.sum
+      - run: go test ./...
+        working-directory: custom/bridge
+      - name: Build and verify adapter
+        run: |
+          docker build -f custom/Dockerfile --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:$GITHUB_SHA" .
+          path=src/langbot/pkg/platform/sources/wechatpad.py
+          docker run --rm --network none --entrypoint cat "$IMAGE:$GITHUB_SHA" "/app/$path" | cmp - "$path"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: docker push "$IMAGE:$GITHUB_SHA"
